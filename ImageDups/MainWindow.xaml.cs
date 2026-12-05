@@ -102,6 +102,17 @@ namespace ImageDups
             }
         }
 
+        private static bool FileMatchesIndexedState(
+            string path,
+            long expectedLength,
+            long expectedLastWriteTimeUtcTicks)
+        {
+            var file = new FileInfo(path);
+            return file.Exists
+                && file.Length == expectedLength
+                && file.LastWriteTimeUtc.Ticks == expectedLastWriteTimeUtcTicks;
+        }
+
         private void ChooseCurrentFolder_Click(object sender, RoutedEventArgs e)
         {
             string folder = ChooseFolder(
@@ -599,8 +610,8 @@ namespace ImageDups
                 {
                     if (!TryAddImageMatch(
                         matches,
-                        exactMaster.Path,
-                        currentPath,
+                        exactMaster,
+                        currentImage,
                         true,
                         100,
                         100,
@@ -658,8 +669,8 @@ namespace ImageDups
                     {
                         if (!TryAddImageMatch(
                             matches,
-                            bestMaster.Path,
-                            currentPath,
+                            bestMaster,
+                            currentImage,
                             false,
                             bestByteSimilarity,
                             bestPerceptualSimilarity,
@@ -710,9 +721,7 @@ namespace ImageDups
             out List<string> cachePaths)
         {
             var cachedImages = new Dictionary<string, IndexedImage>(StringComparer.OrdinalIgnoreCase);
-            cachePaths = Directory
-                .EnumerateFiles(root, IndexCacheFileName, System.IO.SearchOption.AllDirectories)
-                .ToList();
+            cachePaths = GetFilesRecursively(root, IndexCacheFileName);
             foreach (string cachePath in cachePaths)
             {
                 var cacheFileImages = new Dictionary<string, IndexedImage>(StringComparer.OrdinalIgnoreCase);
@@ -850,17 +859,22 @@ namespace ImageDups
                 + "|" + image.PerceptualHash.ToString("X16", CultureInfo.InvariantCulture);
         }
 
-        private static void RemoveIndexCacheEntry(string root, string imagePath)
+        private static void RemoveIndexCacheEntries(string root, IEnumerable<string> imagePaths)
         {
-            string fullImagePath = Path.GetFullPath(imagePath);
-            List<string> cachePaths = Directory
-                .EnumerateFiles(root, IndexCacheFileName, System.IO.SearchOption.AllDirectories)
-                .ToList();
+            var fullImagePaths = new HashSet<string>(
+                imagePaths.Select(Path.GetFullPath),
+                StringComparer.OrdinalIgnoreCase);
+            if (fullImagePaths.Count == 0)
+            {
+                return;
+            }
+
+            List<string> cachePaths = GetFilesRecursively(root, IndexCacheFileName);
             foreach (string cachePath in cachePaths)
             {
                 List<string> lines = File.ReadAllLines(cachePath).ToList();
                 List<string> retainedLines = lines
-                    .Where(line => !IsCacheEntryForPath(line, fullImagePath))
+                    .Where(line => !IsCacheEntryForPath(line, fullImagePaths))
                     .ToList();
                 if (retainedLines.Count == lines.Count)
                 {
@@ -889,7 +903,7 @@ namespace ImageDups
             }
         }
 
-        private static bool IsCacheEntryForPath(string line, string fullImagePath)
+        private static bool IsCacheEntryForPath(string line, ISet<string> fullImagePaths)
         {
             string[] fields = line.Split('|');
             if (fields.Length != 5)
@@ -900,10 +914,7 @@ namespace ImageDups
             try
             {
                 string cachedPath = Encoding.UTF8.GetString(Convert.FromBase64String(fields[0]));
-                return string.Equals(
-                    Path.GetFullPath(cachedPath),
-                    fullImagePath,
-                    StringComparison.OrdinalIgnoreCase);
+                return fullImagePaths.Contains(Path.GetFullPath(cachedPath));
             }
             catch (FormatException)
             {
@@ -921,10 +932,88 @@ namespace ImageDups
 
         private static List<string> GetMediaFiles(string root, bool includeImages, bool includeVideos)
         {
-            return Directory.EnumerateFiles(root, "*", System.IO.SearchOption.AllDirectories)
+            return GetFilesRecursively(root, "*")
                 .Where(path => (includeImages && ImageExtensions.Contains(Path.GetExtension(path)))
                     || (includeVideos && IsVideoFile(path)))
                 .ToList();
+        }
+
+        private static List<string> GetFilesRecursively(string root, string searchPattern)
+        {
+            string rootPath = Path.GetFullPath(root);
+            var files = new List<string>();
+            var directories = new Stack<string>();
+            directories.Push(rootPath);
+
+            while (directories.Count > 0)
+            {
+                string directory = directories.Pop();
+                bool isRoot = string.Equals(directory, rootPath, StringComparison.OrdinalIgnoreCase);
+                try
+                {
+                    files.AddRange(Directory.GetFiles(
+                        directory,
+                        searchPattern,
+                        System.IO.SearchOption.TopDirectoryOnly));
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    if (isRoot)
+                    {
+                        throw;
+                    }
+
+                    Logger.Warn("Skipping inaccessible directory while scanning: " + directory, ex);
+                    continue;
+                }
+                catch (IOException ex)
+                {
+                    if (isRoot)
+                    {
+                        throw;
+                    }
+
+                    Logger.Warn("Skipping unavailable directory while scanning: " + directory, ex);
+                    continue;
+                }
+
+                try
+                {
+                    foreach (string childDirectory in Directory.GetDirectories(
+                        directory,
+                        "*",
+                        System.IO.SearchOption.TopDirectoryOnly))
+                    {
+                        if (!string.Equals(
+                            Path.GetFileName(childDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)),
+                            "$RECYCLE.BIN",
+                            StringComparison.OrdinalIgnoreCase))
+                        {
+                            directories.Push(childDirectory);
+                        }
+                    }
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    if (isRoot)
+                    {
+                        throw;
+                    }
+
+                    Logger.Warn("Skipping inaccessible subdirectories while scanning: " + directory, ex);
+                }
+                catch (IOException ex)
+                {
+                    if (isRoot)
+                    {
+                        throw;
+                    }
+
+                    Logger.Warn("Skipping unavailable subdirectories while scanning: " + directory, ex);
+                }
+            }
+
+            return files;
         }
 
         private static bool IsVideoFile(string path)
@@ -977,8 +1066,8 @@ namespace ImageDups
 
         private static bool TryAddImageMatch(
             IList<ImageMatch> matches,
-            string masterPath,
-            string currentPath,
+            IndexedImage masterImage,
+            IndexedImage currentImage,
             bool isExactFileMatch,
             double byteSimilarity,
             int perceptualHashSimilarity,
@@ -989,8 +1078,8 @@ namespace ImageDups
             try
             {
                 matches.Add(new ImageMatch(
-                    masterPath,
-                    currentPath,
+                    masterImage,
+                    currentImage,
                     isExactFileMatch,
                     byteSimilarity,
                     perceptualHashSimilarity,
@@ -1003,7 +1092,7 @@ namespace ImageDups
             {
                 Logger.Warn(
                     "Skipping match because Windows has no suitable imaging decoder for "
-                        + masterPath + " or " + currentPath + ".",
+                        + masterImage.Path + " or " + currentImage.Path + ".",
                     ex);
                 return false;
             }
@@ -1424,7 +1513,6 @@ namespace ImageDups
             string currentFolder = CurrentFolderTextBox.Text;
             Logger.Info("Recycle operation started for " + selected.Count + " selected media file(s).");
             DeleteButton.IsEnabled = false;
-            ResultsList.IsEnabled = false;
             CompareButton.IsEnabled = false;
             ChooseMasterFolderButton.IsEnabled = false;
             ChooseCurrentFolderButton.IsEnabled = false;
@@ -1441,11 +1529,21 @@ namespace ImageDups
                 StatusTextBlock.Text = "Sending selected files to the Recycle Bin: "
                     + completed + " of " + selected.Count + "...";
             });
+            var recycledMatchProgress = new Progress<ImageMatch>(match =>
+            {
+                Matches.Remove(match);
+                ResultsCountTextBlock.Text = Matches.Count + (Matches.Count == 1 ? " match" : " matches");
+            });
 
             try
             {
                 RecycleOperationResult result = await Task.Run(
-                    () => RecycleSelectedImages(selected, currentRoot, currentFolder, progress));
+                    () => RecycleSelectedImages(
+                        selected,
+                        currentRoot,
+                        currentFolder,
+                        progress,
+                        recycledMatchProgress));
                 foreach (ImageMatch match in result.RecycledMatches)
                 {
                     Matches.Remove(match);
@@ -1526,7 +1624,6 @@ namespace ImageDups
             {
                 ProgressBar.Maximum = 100;
                 DeleteButton.IsEnabled = Matches.Count > 0;
-                ResultsList.IsEnabled = true;
                 CompareButton.IsEnabled = true;
                 ChooseMasterFolderButton.IsEnabled = true;
                 ChooseCurrentFolderButton.IsEnabled = true;
@@ -1547,7 +1644,8 @@ namespace ImageDups
             IEnumerable<ImageMatch> selected,
             string currentRoot,
             string currentFolder,
-            IProgress<int> progress)
+            IProgress<int> progress,
+            IProgress<ImageMatch> recycledMatchProgress)
         {
             var recycledMatches = new List<ImageMatch>();
             var failures = new List<string>();
@@ -1568,25 +1666,15 @@ namespace ImageDups
 
                 try
                 {
-                    bool stillMatches;
-                    if (match.IsExactFileMatch)
-                    {
-                        stillMatches = FilesAreIdentical(match.MasterPath, fullPath);
-                    }
-                    else
-                    {
-                        int perceptualSimilarity = GetPerceptualHashSimilarity(
-                            GetPerceptualHash(match.MasterPath),
-                            GetPerceptualHash(fullPath));
-                        double byteSimilarity = GetByteSimilarity(
+                    bool stillMatches =
+                        FileMatchesIndexedState(
                             match.MasterPath,
-                            new FileInfo(match.MasterPath).Length,
+                            match.MasterFileLength,
+                            match.MasterLastWriteTimeUtcTicks)
+                        && FileMatchesIndexedState(
                             fullPath,
-                            new FileInfo(fullPath).Length,
-                            match.ByteSimilarityThreshold);
-                        stillMatches = perceptualSimilarity >= match.PerceptualSimilarityThreshold
-                            && byteSimilarity >= match.ByteSimilarityThreshold;
-                    }
+                            match.CurrentFileLength,
+                            match.CurrentLastWriteTimeUtcTicks);
 
                     if (!stillMatches)
                     {
@@ -1599,16 +1687,8 @@ namespace ImageDups
                     FileSystem.DeleteFile(fullPath, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
                     recycledMatches.Add(match);
                     recycledBytes += fileLength;
+                    recycledMatchProgress.Report(match);
                     Logger.Info("Sent current media file to Recycle Bin: " + fullPath);
-                    try
-                    {
-                        RemoveIndexCacheEntry(currentFolder, fullPath);
-                    }
-                    catch (Exception ex)
-                    {
-                        cacheCleanupFailures.Add(fullPath + ": " + ex.Message);
-                        Logger.Error("Could not remove the cache entry for recycled file " + fullPath + ".", ex);
-                    }
                 }
                 catch (Exception ex)
                 {
@@ -1617,6 +1697,22 @@ namespace ImageDups
                 }
 
                 progress.Report(++completed);
+            }
+
+            try
+            {
+                RemoveIndexCacheEntries(
+                    currentFolder,
+                    recycledMatches.Select(match => match.CurrentPath));
+            }
+            catch (Exception ex)
+            {
+                foreach (ImageMatch match in recycledMatches)
+                {
+                    cacheCleanupFailures.Add(match.CurrentPath + ": " + ex.Message);
+                }
+
+                Logger.Error("Could not remove cache entries for recycled files.", ex);
             }
 
             return new RecycleOperationResult(recycledMatches, failures, cacheCleanupFailures, recycledBytes);
@@ -1737,6 +1833,10 @@ namespace ImageDups
     {
         public string MasterPath { get; private set; }
         public string CurrentPath { get; private set; }
+        public long MasterFileLength { get; private set; }
+        public long MasterLastWriteTimeUtcTicks { get; private set; }
+        public long CurrentFileLength { get; private set; }
+        public long CurrentLastWriteTimeUtcTicks { get; private set; }
         public BitmapImage MasterThumbnail { get; private set; }
         public BitmapImage CurrentThumbnail { get; private set; }
         public string MasterDetails { get; private set; }
@@ -1750,9 +1850,9 @@ namespace ImageDups
         public int PerceptualSimilarityThreshold { get; private set; }
         public bool IsSelected { get; set; }
 
-        public ImageMatch(
-            string masterPath,
-            string currentPath,
+        internal ImageMatch(
+            IndexedImage masterImage,
+            IndexedImage currentImage,
             bool isExactFileMatch,
             double byteSimilarity,
             int perceptualHashSimilarity,
@@ -1760,13 +1860,17 @@ namespace ImageDups
             int perceptualSimilarityThreshold,
             bool isVideo)
         {
-            MasterPath = masterPath;
-            CurrentPath = currentPath;
+            MasterPath = masterImage.Path;
+            CurrentPath = currentImage.Path;
+            MasterFileLength = masterImage.FileLength;
+            MasterLastWriteTimeUtcTicks = masterImage.LastWriteTimeUtcTicks;
+            CurrentFileLength = currentImage.FileLength;
+            CurrentLastWriteTimeUtcTicks = currentImage.LastWriteTimeUtcTicks;
             IsVideo = isVideo;
-            MasterThumbnail = isVideo ? null : LoadThumbnail(masterPath);
-            CurrentThumbnail = isVideo ? null : LoadThumbnail(currentPath);
-            MasterDetails = LoadDetails(masterPath, isVideo);
-            CurrentDetails = LoadDetails(currentPath, isVideo);
+            MasterThumbnail = isVideo ? null : LoadThumbnail(MasterPath);
+            CurrentThumbnail = isVideo ? null : LoadThumbnail(CurrentPath);
+            MasterDetails = LoadDetails(MasterPath, isVideo);
+            CurrentDetails = LoadDetails(CurrentPath, isVideo);
             IsExactFileMatch = isExactFileMatch;
             ByteSimilarityThreshold = byteSimilarityThreshold;
             PerceptualSimilarityThreshold = perceptualSimilarityThreshold;

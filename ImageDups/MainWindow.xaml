@@ -147,12 +147,13 @@
                     </Grid.ColumnDefinitions>
                     <TextBox x:Name="MasterFolderTextBox" Grid.Column="0" IsReadOnly="True"
                              Background="#F9FAFB" />
-                    <Border Grid.Column="1" Width="164" Margin="8,0,0,0" Padding="8,3"
+                    <Border Grid.Column="1" Width="230" Margin="8,0,0,0" Padding="8,3"
                             Background="#F9FAFB" BorderBrush="#E2E6EF" BorderThickness="1"
                             CornerRadius="4" VerticalAlignment="Stretch">
                         <TextBlock x:Name="MasterImageCountTextBlock"
                                    Text="Not scanned"
-                                   Foreground="#475467" FontSize="10" VerticalAlignment="Center"
+                                   Foreground="#475467" FontSize="11" TextWrapping="Wrap"
+                                   VerticalAlignment="Center"
                                    ToolTip="Master media files: total discovered, read from cache, and processed this scan." />
                     </Border>
                 </Grid>
@@ -173,12 +174,13 @@
                     </Grid.ColumnDefinitions>
                     <TextBox x:Name="CurrentFolderTextBox" Grid.Column="0" IsReadOnly="True"
                              Background="#F9FAFB" />
-                    <Border Grid.Column="1" Width="164" Margin="8,0,0,0" Padding="8,3"
+                    <Border Grid.Column="1" Width="230" Margin="8,0,0,0" Padding="8,3"
                             Background="#F9FAFB" BorderBrush="#E2E6EF" BorderThickness="1"
                             CornerRadius="4" VerticalAlignment="Stretch">
                         <TextBlock x:Name="CurrentImageCountTextBlock"
                                    Text="Not scanned"
-                                   Foreground="#475467" FontSize="10" VerticalAlignment="Center"
+                                   Foreground="#475467" FontSize="11" TextWrapping="Wrap"
+                                   VerticalAlignment="Center"
                                    ToolTip="Current media files: total discovered, read from cache, and processed this scan." />
                     </Border>
                 </Grid>
@@ -314,7 +316,9 @@
                                VerticalAlignment="Center" />
                 </DockPanel>
                 <ListBox x:Name="ResultsList" Grid.Row="1" ItemsSource="{Binding Matches}"
-                         BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                         BorderThickness="0" Background="Transparent"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto">
                     <ListBox.ItemTemplate>
                         <DataTemplate>
                             <Border Margin="12,0,12,12" Padding="14" Background="#FBFCFE"
