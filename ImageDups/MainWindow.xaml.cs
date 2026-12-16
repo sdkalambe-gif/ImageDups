@@ -1,9 +1,10 @@
-using Microsoft.VisualBasic.FileIO;
+﻿using Microsoft.VisualBasic.FileIO;
 using log4net;
 using log4net.Appender;
 using log4net.Layout;
 using log4net.Repository.Hierarchy;
 using System;
+using System.ComponentModel;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
@@ -17,6 +18,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media.Imaging;
 using WinForms = System.Windows.Forms;
 
@@ -46,6 +50,7 @@ namespace ImageDups
 
         public ObservableCollection<ImageMatch> Matches { get; private set; }
         private bool isComparing;
+        private bool isFolderMaintenanceRunning;
         private bool isIndexing;
         private bool isIndexingPaused;
         private int nextEtaAverageUpdate = EtaAverageUpdateInterval;
@@ -130,6 +135,693 @@ namespace ImageDups
             }
         }
 
+        private void FolderMenuButton_Click(object sender, RoutedEventArgs e)
+        {
+            var button = sender as Button;
+            if (button?.ContextMenu == null)
+            {
+                return;
+            }
+
+            button.ContextMenu.PlacementTarget = button;
+            button.ContextMenu.Placement = PlacementMode.Bottom;
+            button.ContextMenu.IsOpen = true;
+        }
+
+        private void SetFolderSelectionEnabled(bool enabled)
+        {
+            ChooseMasterFolderButton.IsEnabled = enabled;
+            MasterFolderMenuButton.IsEnabled = enabled;
+            ChooseCurrentFolderButton.IsEnabled = enabled;
+            CurrentFolderMenuButton.IsEnabled = enabled;
+        }
+
+        private async void SortMasterMediaByMonth_Click(object sender, RoutedEventArgs e)
+        {
+            await SortFolderMediaByMonthAsync(MasterFolderTextBox.Text, "master storage");
+        }
+
+        private async void SortCurrentMediaByMonth_Click(object sender, RoutedEventArgs e)
+        {
+            await SortFolderMediaByMonthAsync(CurrentFolderTextBox.Text, "current files");
+        }
+
+        private async void DeleteMasterEmptyFolders_Click(object sender, RoutedEventArgs e)
+        {
+            await DeleteEmptyFoldersAsync(MasterFolderTextBox.Text, "master storage");
+        }
+
+        private async void DeleteCurrentEmptyFolders_Click(object sender, RoutedEventArgs e)
+        {
+            await DeleteEmptyFoldersAsync(CurrentFolderTextBox.Text, "current files");
+        }
+
+        private async void DeleteMasterCacheFiles_Click(object sender, RoutedEventArgs e)
+        {
+            await DeleteCacheFilesAsync(MasterFolderTextBox.Text, "master storage");
+        }
+
+        private async void DeleteCurrentCacheFiles_Click(object sender, RoutedEventArgs e)
+        {
+            await DeleteCacheFilesAsync(CurrentFolderTextBox.Text, "current files");
+        }
+
+        private async void ConvertMasterHeicToJpg_Click(object sender, RoutedEventArgs e)
+        {
+            await ConvertHeicToJpgAsync(MasterFolderTextBox.Text, "master storage");
+        }
+
+        private async void ConvertCurrentHeicToJpg_Click(object sender, RoutedEventArgs e)
+        {
+            await ConvertHeicToJpgAsync(CurrentFolderTextBox.Text, "current files");
+        }
+
+        private async void ConvertMasterNefToJpg_Click(object sender, RoutedEventArgs e)
+        {
+            await ConvertNefToJpgAsync(MasterFolderTextBox.Text, "master storage");
+        }
+
+        private async void ConvertCurrentNefToJpg_Click(object sender, RoutedEventArgs e)
+        {
+            await ConvertNefToJpgAsync(CurrentFolderTextBox.Text, "current files");
+        }
+
+        private async void ExtractMasterMotionPhotos_Click(object sender, RoutedEventArgs e)
+        {
+            await ExtractMotionPhotosToMp4Async(MasterFolderTextBox.Text, "master storage");
+        }
+
+        private async void ExtractCurrentMotionPhotos_Click(object sender, RoutedEventArgs e)
+        {
+            await ExtractMotionPhotosToMp4Async(CurrentFolderTextBox.Text, "current files");
+        }
+
+        private void PreviewTile_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ClickCount != 2)
+            {
+                return;
+            }
+
+            var preview = sender as FrameworkElement;
+            string path = preview == null ? null : preview.Tag as string;
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return;
+            }
+
+            e.Handled = true;
+            if (!File.Exists(path))
+            {
+                Logger.Warn("Cannot open a preview file that no longer exists: " + path);
+                MessageBox.Show(
+                    this,
+                    "This file no longer exists:\n\n" + path,
+                    "File not found",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return;
+            }
+
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = path,
+                    UseShellExecute = true
+                });
+            }
+            catch (Win32Exception ex)
+            {
+                Logger.Warn("Windows could not open the preview file: " + path, ex);
+                MessageBox.Show(
+                    this,
+                    "Windows could not open this file with its associated application.\n\n" + ex.Message,
+                    "Unable to open file",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+            }
+            catch (InvalidOperationException ex)
+            {
+                Logger.Warn("Could not start the associated application for: " + path, ex);
+                MessageBox.Show(
+                    this,
+                    "The associated application could not be started.\n\n" + ex.Message,
+                    "Unable to open file",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+            }
+        }
+
+        private void SetFolderMaintenanceActive(bool active)
+        {
+            isFolderMaintenanceRunning = active;
+            CompareButton.IsEnabled = !active;
+            DeleteButton.IsEnabled = !active && Matches.Count > 0;
+            SetFolderSelectionEnabled(!active);
+            CompareImagesCheckBox.IsEnabled = !active;
+            CompareVideosCheckBox.IsEnabled = !active;
+            UpdateThresholdControlState();
+        }
+
+        private bool ConfirmFolderMaintenanceAction(
+            string folderPath,
+            string folderLabel,
+            string actionDescription,
+            string confirmationPrompt,
+            string confirmationTitle)
+        {
+            if (isComparing || isFolderMaintenanceRunning)
+            {
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+            {
+                MessageBox.Show(
+                    this,
+                    "Choose an existing " + folderLabel + " folder before " + actionDescription + ".",
+                    "Folder required",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return false;
+            }
+
+            MessageBoxResult confirmation = MessageBox.Show(
+                this,
+                confirmationPrompt,
+                confirmationTitle,
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+            return confirmation == MessageBoxResult.Yes;
+        }
+
+        private void ShowFolderMaintenanceResult(string title, string summary, IList<string> failures)
+        {
+            if (failures.Count > 0)
+            {
+                var details = new List<string>
+                {
+                    summary,
+                    string.Empty,
+                    "Failures:"
+                };
+                details.AddRange(failures.Take(10));
+                if (failures.Count > 10)
+                {
+                    details.Add("...and " + (failures.Count - 10) + " more. See the log for full details.");
+                }
+
+                MessageBox.Show(
+                    this,
+                    string.Join("\n", details),
+                    title + " completed with errors",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
+            else
+            {
+                MessageBox.Show(
+                    this,
+                    summary,
+                    title + " complete",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
+        }
+
+        private async Task SortFolderMediaByMonthAsync(string folderPath, string folderLabel)
+        {
+            string prompt = "Organize all supported image and video files in:\n\n"
+                + folderPath
+                + "\n\ninto \"MMM YYYY\" subfolders by capture date (or last-modified date if unavailable)?";
+            if (!ConfirmFolderMaintenanceAction(
+                folderPath,
+                folderLabel,
+                "sorting media by month",
+                prompt,
+                "Sort media by month"))
+            {
+                return;
+            }
+
+            SetFolderMaintenanceActive(true);
+            ClearResults();
+            ResetImageCounts();
+            ProgressBar.Value = 0;
+            StatusTextBlock.Text = "Scanning " + folderLabel + " media files to sort by month...";
+            Logger.Info("Sort media by month started for " + folderLabel + ": " + folderPath);
+
+            var progress = new Progress<SortMediaProgress>(state =>
+            {
+                ProgressBar.Value = state.Total == 0 ? 100 : state.Completed * 100.0 / state.Total;
+                StatusTextBlock.Text = string.IsNullOrEmpty(state.CurrentFileName)
+                    ? "Finishing sort..."
+                    : string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Sorting {0} ({1} of {2}): {3}",
+                        folderLabel,
+                        state.Completed + 1,
+                        state.Total,
+                        state.CurrentFileName);
+            });
+
+            try
+            {
+                SortMediaResult result = await Task.Run(() => MediaMonthSorter.OrganizeByMonth(
+                    folderPath,
+                    progress,
+                    message => Logger.Info(message),
+                    (message, ex) => Logger.Error(message, ex)));
+
+                ProgressBar.Value = 100;
+                if (result.TotalFiles == 0)
+                {
+                    StatusTextBlock.Text = "No supported image or video files found in " + folderLabel + ".";
+                    Logger.Info("Sort media by month finished: no supported image or video files found.");
+                    MessageBox.Show(
+                        this,
+                        "No supported image or video files were found in:\n\n" + folderPath,
+                        "Sort media by month",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
+                    return;
+                }
+
+                string summary = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Sort finished: {0} moved, {1} already organized, {2} failed.",
+                    result.Moved,
+                    result.AlreadyOrganized,
+                    result.Failed);
+                StatusTextBlock.Text = summary;
+                Logger.Info("Sort media by month completed for " + folderLabel + ". " + summary
+                    + " Fallback to last-modified date: " + result.FallbackDateCount + ".");
+                ShowFolderMaintenanceResult("Sort media by month", summary, result.Failures);
+            }
+            catch (Exception ex)
+            {
+                StatusTextBlock.Text = "Sort media by month failed.";
+                Logger.Error("Sort media by month failed for " + folderPath + ".", ex);
+                MessageBox.Show(
+                    this,
+                    "Could not sort media by month:\n\n" + ex.Message,
+                    "Sort media by month error",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+            }
+            finally
+            {
+                SetFolderMaintenanceActive(false);
+            }
+        }
+
+        private Task ConvertHeicToJpgAsync(string folderPath, string folderLabel)
+        {
+            return ConvertImagesToJpgAsync(
+                folderPath,
+                folderLabel,
+                ".heic",
+                false,
+                "Install Windows HEIF/HEVC Image Extensions if missing.");
+        }
+
+        private Task ConvertNefToJpgAsync(string folderPath, string folderLabel)
+        {
+            return ConvertImagesToJpgAsync(
+                folderPath,
+                folderLabel,
+                ".nef",
+                true,
+                "Install Windows Raw Image Extension if missing.");
+        }
+
+        private async Task ConvertImagesToJpgAsync(
+            string folderPath,
+            string folderLabel,
+            string sourceExtension,
+            bool applyExifOrientation,
+            string missingCodecHint)
+        {
+            string formatLabel = sourceExtension.TrimStart('.').ToUpperInvariant();
+            string title = "Convert " + formatLabel + " to JPG";
+            string prompt = "Convert all " + sourceExtension + " files in:\n\n"
+                + folderPath
+                + "\n\nand all its subfolders to .jpg (existing .jpg files will be skipped, and original "
+                + sourceExtension + " files will be kept)?";
+            if (!ConfirmFolderMaintenanceAction(
+                folderPath,
+                folderLabel,
+                "converting " + formatLabel + " files to JPG",
+                prompt,
+                title))
+            {
+                return;
+            }
+
+            SetFolderMaintenanceActive(true);
+            ClearResults();
+            ResetImageCounts();
+            ProgressBar.Value = 0;
+            StatusTextBlock.Text = "Scanning " + folderLabel + " for " + formatLabel + " files...";
+            Logger.Info(title + " started for " + folderLabel + ": " + folderPath);
+
+            var progress = new Progress<ImageConversionProgress>(state =>
+            {
+                ProgressBar.Value = state.Total == 0 ? 100 : state.Completed * 100.0 / state.Total;
+                StatusTextBlock.Text = string.IsNullOrEmpty(state.CurrentFileName)
+                    ? "Finishing " + formatLabel + " to JPG conversion..."
+                    : string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Converting {0} ({1} of {2}): {3}",
+                        formatLabel,
+                        state.Completed + 1,
+                        state.Total,
+                        state.CurrentFileName);
+            });
+
+            try
+            {
+                ImageConversionResult result = await Task.Run(() => ImageToJpgConverter.ConvertAll(
+                    folderPath,
+                    sourceExtension,
+                    applyExifOrientation,
+                    missingCodecHint,
+                    progress,
+                    message => Logger.Info(message),
+                    (message, ex) => Logger.Error(message, ex)));
+
+                ProgressBar.Value = 100;
+                if (result.TotalFiles == 0)
+                {
+                    StatusTextBlock.Text = "No " + formatLabel + " files found in " + folderLabel + ".";
+                    Logger.Info(title + " finished: no " + formatLabel + " files found.");
+                    MessageBox.Show(
+                        this,
+                        "No " + sourceExtension + " files were found in:\n\n" + folderPath,
+                        title,
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
+                    return;
+                }
+
+                string summary = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "{0} conversion finished: {1} converted, {2} skipped, {3} failed.",
+                    formatLabel,
+                    result.Converted,
+                    result.Skipped,
+                    result.Failed);
+                StatusTextBlock.Text = summary;
+                Logger.Info(title + " completed for " + folderLabel + ". " + summary);
+                ShowFolderMaintenanceResult(title, summary, result.Failures);
+            }
+            catch (Exception ex)
+            {
+                StatusTextBlock.Text = formatLabel + " to JPG conversion failed.";
+                Logger.Error(title + " failed for " + folderPath + ".", ex);
+                MessageBox.Show(
+                    this,
+                    "Could not convert " + formatLabel + " files to JPG:\n\n" + ex.Message,
+                    title + " error",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+            }
+            finally
+            {
+                SetFolderMaintenanceActive(false);
+            }
+        }
+
+        private async Task ExtractMotionPhotosToMp4Async(string folderPath, string folderLabel)
+        {
+            const string title = "Extract Motion Photos to MP4";
+            string prompt = "Extract embedded MP4 videos from all Pixel Motion Photo files (.mp, .mp.jpg, .mp.jpeg) in:\n\n"
+                + folderPath
+                + "\n\nand all its subfolders (existing .mp4 files will be skipped, and original Motion Photo files will be kept)?";
+            if (!ConfirmFolderMaintenanceAction(
+                folderPath,
+                folderLabel,
+                "extracting Motion Photos to MP4",
+                prompt,
+                title))
+            {
+                return;
+            }
+
+            SetFolderMaintenanceActive(true);
+            ClearResults();
+            ResetImageCounts();
+            ProgressBar.Value = 0;
+            StatusTextBlock.Text = "Scanning " + folderLabel + " for Pixel Motion Photo files...";
+            Logger.Info(title + " started for " + folderLabel + ": " + folderPath);
+
+            var progress = new Progress<MotionPhotoExtractionProgress>(state =>
+            {
+                ProgressBar.Value = state.Total == 0 ? 100 : state.Completed * 100.0 / state.Total;
+                StatusTextBlock.Text = string.IsNullOrEmpty(state.CurrentFileName)
+                    ? "Finishing Motion Photo extraction..."
+                    : string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Extracting MP4 ({0} of {1}): {2}",
+                        state.Completed + 1,
+                        state.Total,
+                        state.CurrentFileName);
+            });
+
+            try
+            {
+                MotionPhotoExtractionResult result = await Task.Run(() => MotionPhotoExtractor.ExtractAll(
+                    folderPath,
+                    progress,
+                    message => Logger.Info(message),
+                    (message, ex) => Logger.Error(message, ex)));
+
+                ProgressBar.Value = 100;
+                if (result.TotalFiles == 0)
+                {
+                    StatusTextBlock.Text = "No Pixel Motion Photo files found in " + folderLabel + ".";
+                    Logger.Info(title + " finished: no Pixel Motion Photo files found.");
+                    MessageBox.Show(
+                        this,
+                        "No Pixel Motion Photo files (.mp, .mp.jpg, .mp.jpeg) were found in:\n\n" + folderPath,
+                        title,
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
+                    return;
+                }
+
+                string summary = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Motion Photo extraction finished: {0} extracted, {1} skipped, {2} failed.",
+                    result.Extracted,
+                    result.Skipped,
+                    result.Failed);
+                StatusTextBlock.Text = summary;
+                Logger.Info(title + " completed for " + folderLabel + ". " + summary);
+                ShowFolderMaintenanceResult(title, summary, result.Failures);
+            }
+            catch (Exception ex)
+            {
+                StatusTextBlock.Text = "Motion Photo extraction failed.";
+                Logger.Error(title + " failed for " + folderPath + ".", ex);
+                MessageBox.Show(
+                    this,
+                    "Could not extract Motion Photos to MP4:\n\n" + ex.Message,
+                    title + " error",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+            }
+            finally
+            {
+                SetFolderMaintenanceActive(false);
+            }
+        }
+
+        private Task DeleteEmptyFoldersAsync(string folderPath, string folderLabel)
+        {
+            string prompt = "Delete all empty subfolders inside:\n\n"
+                + folderPath
+                + "\n\nThe selected folder itself will not be deleted.";
+            return RunFolderCleanupAsync(
+                folderPath,
+                folderLabel,
+                "deleting empty folders",
+                prompt,
+                "Delete empty folders",
+                "Deleting empty folders in " + folderLabel + "...",
+                "Empty folder cleanup finished",
+                DeleteEmptySubfolders);
+        }
+
+        private Task DeleteCacheFilesAsync(string folderPath, string folderLabel)
+        {
+            string prompt = "Delete all \"" + IndexCacheFileName + "\" cache files inside:\n\n"
+                + folderPath
+                + "\n\nand all its subfolders?\n\nThe next comparison will re-index those media files.";
+            return RunFolderCleanupAsync(
+                folderPath,
+                folderLabel,
+                "deleting cache files",
+                prompt,
+                "Delete cache files",
+                "Deleting cache files in " + folderLabel + "...",
+                "Cache file cleanup finished",
+                DeleteCacheFilesInTree);
+        }
+
+        private async Task RunFolderCleanupAsync(
+            string folderPath,
+            string folderLabel,
+            string actionDescription,
+            string confirmationPrompt,
+            string confirmationTitle,
+            string progressText,
+            string summaryPrefix,
+            Func<string, FolderCleanupResult> cleanupAction)
+        {
+            if (!ConfirmFolderMaintenanceAction(
+                folderPath,
+                folderLabel,
+                actionDescription,
+                confirmationPrompt,
+                confirmationTitle))
+            {
+                return;
+            }
+
+            SetFolderMaintenanceActive(true);
+            ProgressBar.IsIndeterminate = true;
+            StatusTextBlock.Text = progressText;
+            Logger.Info(confirmationTitle + " started for " + folderLabel + ": " + folderPath);
+
+            try
+            {
+                FolderCleanupResult result = await Task.Run(() => cleanupAction(folderPath));
+                ProgressBar.IsIndeterminate = false;
+                ProgressBar.Value = 100;
+
+                string summary = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "{0}: {1} deleted, {2} failed.",
+                    summaryPrefix,
+                    result.DeletedCount,
+                    result.Failures.Count);
+                StatusTextBlock.Text = summary;
+                Logger.Info(confirmationTitle + " completed for " + folderLabel + ". " + summary);
+                ShowFolderMaintenanceResult(confirmationTitle, summary, result.Failures);
+            }
+            catch (Exception ex)
+            {
+                ProgressBar.IsIndeterminate = false;
+                StatusTextBlock.Text = confirmationTitle + " failed.";
+                Logger.Error(confirmationTitle + " failed for " + folderPath + ".", ex);
+                MessageBox.Show(
+                    this,
+                    "Could not complete " + actionDescription + ":\n\n" + ex.Message,
+                    confirmationTitle + " error",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+            }
+            finally
+            {
+                ProgressBar.IsIndeterminate = false;
+                SetFolderMaintenanceActive(false);
+            }
+        }
+
+        private static FolderCleanupResult DeleteCacheFilesInTree(string rootFolder)
+        {
+            int deletedCount = 0;
+            var failures = new List<string>();
+            List<string> cachePaths = GetFilesRecursively(rootFolder, IndexCacheFileName);
+            foreach (string cachePath in cachePaths)
+            {
+                try
+                {
+                    FileAttributes attributes = File.GetAttributes(cachePath);
+                    if ((attributes & FileAttributes.ReadOnly) != 0)
+                    {
+                        File.SetAttributes(cachePath, attributes & ~FileAttributes.ReadOnly);
+                    }
+
+                    File.Delete(cachePath);
+                    deletedCount++;
+                    Logger.Info("Deleted cache file: " + cachePath);
+                }
+                catch (Exception ex)
+                {
+                    failures.Add(cachePath + ": " + ex.Message);
+                    Logger.Error("Could not delete cache file " + cachePath + ".", ex);
+                }
+            }
+
+            return new FolderCleanupResult(deletedCount, failures);
+        }
+
+        private static FolderCleanupResult DeleteEmptySubfolders(string rootFolder)
+        {
+            int deletedCount = 0;
+            var failures = new List<string>();
+            DeleteEmptySubfoldersRecursive(Path.GetFullPath(rootFolder), true, ref deletedCount, failures);
+            return new FolderCleanupResult(deletedCount, failures);
+        }
+
+        private static bool DeleteEmptySubfoldersRecursive(
+            string directoryPath,
+            bool isRoot,
+            ref int deletedCount,
+            List<string> failures)
+        {
+            bool hasEntries = false;
+            try
+            {
+                foreach (string subDir in Directory.EnumerateDirectories(directoryPath))
+                {
+                    if ((File.GetAttributes(subDir) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        hasEntries = true;
+                        continue;
+                    }
+
+                    if (!DeleteEmptySubfoldersRecursive(subDir, false, ref deletedCount, failures))
+                    {
+                        hasEntries = true;
+                    }
+                }
+
+                if (!hasEntries && Directory.EnumerateFiles(directoryPath).Any())
+                {
+                    hasEntries = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                failures.Add(directoryPath + ": " + ex.Message);
+                Logger.Error("Could not inspect folder " + directoryPath + ".", ex);
+                return false;
+            }
+
+            if (isRoot || hasEntries)
+            {
+                return false;
+            }
+
+            try
+            {
+                Directory.Delete(directoryPath, false);
+                deletedCount++;
+                Logger.Info("Deleted empty folder: " + directoryPath);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                failures.Add(directoryPath + ": " + ex.Message);
+                Logger.Error("Could not delete empty folder " + directoryPath + ".", ex);
+                return false;
+            }
+        }
+
         private void DecreaseThreshold_Click(object sender, RoutedEventArgs e)
         {
             SetByteSimilarityThreshold(byteSimilarityThreshold - 1);
@@ -199,14 +891,15 @@ namespace ImageDups
             PHashSimilarityThresholdPanel.Visibility = compareImages
                 ? Visibility.Visible
                 : Visibility.Collapsed;
+            bool canAdjustThresholds = !isComparing && !isFolderMaintenanceRunning && compareImages;
             DecreaseByteThresholdButton.IsEnabled =
-                !isComparing && compareImages && byteSimilarityThreshold > MinimumPerceptualSimilarity;
+                canAdjustThresholds && byteSimilarityThreshold > MinimumPerceptualSimilarity;
             IncreaseByteThresholdButton.IsEnabled =
-                !isComparing && compareImages && byteSimilarityThreshold < MaximumPerceptualSimilarity;
+                canAdjustThresholds && byteSimilarityThreshold < MaximumPerceptualSimilarity;
             DecreasePHashThresholdButton.IsEnabled =
-                !isComparing && compareImages && perceptualSimilarityThreshold > MinimumPerceptualSimilarity;
+                canAdjustThresholds && perceptualSimilarityThreshold > MinimumPerceptualSimilarity;
             IncreasePHashThresholdButton.IsEnabled =
-                !isComparing && compareImages && perceptualSimilarityThreshold < MaximumPerceptualSimilarity;
+                canAdjustThresholds && perceptualSimilarityThreshold < MaximumPerceptualSimilarity;
         }
 
         private void MediaTypeCheckBox_Changed(object sender, RoutedEventArgs e)
@@ -236,7 +929,7 @@ namespace ImageDups
 
         private async void Compare_Click(object sender, RoutedEventArgs e)
         {
-            if (isComparing)
+            if (isComparing || isFolderMaintenanceRunning)
             {
                 return;
             }
@@ -279,8 +972,7 @@ namespace ImageDups
             CompareButton.IsEnabled = false;
             PauseIndexingButton.IsEnabled = false;
             SetPauseButtonIcon(false);
-            ChooseMasterFolderButton.IsEnabled = false;
-            ChooseCurrentFolderButton.IsEnabled = false;
+            SetFolderSelectionEnabled(false);
             CompareImagesCheckBox.IsEnabled = false;
             CompareVideosCheckBox.IsEnabled = false;
             UpdateThresholdControlState();
@@ -361,8 +1053,7 @@ namespace ImageDups
                 CompareButton.IsEnabled = true;
                 PauseIndexingButton.IsEnabled = false;
                 SetPauseButtonIcon(false);
-                ChooseMasterFolderButton.IsEnabled = true;
-                ChooseCurrentFolderButton.IsEnabled = true;
+                SetFolderSelectionEnabled(true);
                 CompareImagesCheckBox.IsEnabled = true;
                 CompareVideosCheckBox.IsEnabled = true;
                 UpdateThresholdControlState();
@@ -1491,6 +2182,11 @@ namespace ImageDups
 
         private async void DeleteSelected_Click(object sender, RoutedEventArgs e)
         {
+            if (isComparing || isFolderMaintenanceRunning)
+            {
+                return;
+            }
+
             List<ImageMatch> selected = Matches.Where(match => match.IsSelected).ToList();
             if (selected.Count == 0)
             {
@@ -1514,8 +2210,7 @@ namespace ImageDups
             Logger.Info("Recycle operation started for " + selected.Count + " selected media file(s).");
             DeleteButton.IsEnabled = false;
             CompareButton.IsEnabled = false;
-            ChooseMasterFolderButton.IsEnabled = false;
-            ChooseCurrentFolderButton.IsEnabled = false;
+            SetFolderSelectionEnabled(false);
             CompareImagesCheckBox.IsEnabled = false;
             CompareVideosCheckBox.IsEnabled = false;
             ProgressBar.IsIndeterminate = false;
@@ -1625,8 +2320,7 @@ namespace ImageDups
                 ProgressBar.Maximum = 100;
                 DeleteButton.IsEnabled = Matches.Count > 0;
                 CompareButton.IsEnabled = true;
-                ChooseMasterFolderButton.IsEnabled = true;
-                ChooseCurrentFolderButton.IsEnabled = true;
+                SetFolderSelectionEnabled(true);
                 CompareImagesCheckBox.IsEnabled = true;
                 CompareVideosCheckBox.IsEnabled = true;
             }
@@ -1752,6 +2446,18 @@ namespace ImageDups
         }
     }
 
+    internal sealed class FolderCleanupResult
+    {
+        public int DeletedCount { get; private set; }
+        public List<string> Failures { get; private set; }
+
+        public FolderCleanupResult(int deletedCount, IEnumerable<string> failures)
+        {
+            DeletedCount = deletedCount;
+            Failures = failures.ToList();
+        }
+    }
+
     internal sealed class IndexedImage
     {
         public string Path { get; private set; }
@@ -1837,14 +2543,16 @@ namespace ImageDups
         public long MasterLastWriteTimeUtcTicks { get; private set; }
         public long CurrentFileLength { get; private set; }
         public long CurrentLastWriteTimeUtcTicks { get; private set; }
-        public BitmapImage MasterThumbnail { get; private set; }
-        public BitmapImage CurrentThumbnail { get; private set; }
+        public BitmapSource MasterThumbnail { get; private set; }
+        public BitmapSource CurrentThumbnail { get; private set; }
         public string MasterDetails { get; private set; }
         public string CurrentDetails { get; private set; }
         public string ComparisonDetails { get; private set; }
         public bool IsVideo { get; private set; }
-        public string MasterVideoLabel { get { return IsVideo ? "VIDEO\nExact content match" : string.Empty; } }
-        public string CurrentVideoLabel { get { return IsVideo ? "VIDEO\nExact content match" : string.Empty; } }
+        public string MediaTypeLabel
+        {
+            get { return IsVideo ? "VIDEO" : "IMAGE"; }
+        }
         public bool IsExactFileMatch { get; private set; }
         public int ByteSimilarityThreshold { get; private set; }
         public int PerceptualSimilarityThreshold { get; private set; }

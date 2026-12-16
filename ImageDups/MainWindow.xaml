@@ -27,6 +27,8 @@
     </Window.Icon>
     <Window.Resources>
         <SolidColorBrush x:Key="AccentBrush" Color="#3157D5" />
+        <Geometry x:Key="FolderIconGeometry">M 1,3.5 A 1.5,1.5 0 0 1 2.5,2 H 6.2 L 7.8,3.6 H 13.5 A 1.5,1.5 0 0 1 15,5.1 V 12.5 A 1.5,1.5 0 0 1 13.5,14 H 2.5 A 1.5,1.5 0 0 1 1,12.5 Z</Geometry>
+        <Geometry x:Key="MenuIconGeometry">M 1,1 H 15 V 3 H 1 Z M 1,5.5 H 15 V 7.5 H 1 Z M 1,10 H 15 V 12 H 1 Z</Geometry>
         <Style TargetType="Button">
             <Setter Property="Padding" Value="16,9" />
             <Setter Property="Margin" Value="6,0,0,0" />
@@ -102,6 +104,21 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style x:Key="IconButtonStyle" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Width" Value="36" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="ContentTemplate">
+                <Setter.Value>
+                    <DataTemplate>
+                        <Path Data="{Binding}"
+                              Width="16" Height="14" Stretch="Uniform"
+                              Fill="{Binding (TextElement.Foreground), RelativeSource={RelativeSource Self}}" />
+                    </DataTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style TargetType="TextBox">
             <Setter Property="Padding" Value="9,7" />
             <Setter Property="FontSize" Value="13" />
@@ -124,7 +141,6 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -144,10 +160,41 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <TextBox x:Name="MasterFolderTextBox" Grid.Column="0" IsReadOnly="True"
                              Background="#F9FAFB" />
-                    <Border Grid.Column="1" Width="230" Margin="8,0,0,0" Padding="8,3"
+                    <Button x:Name="ChooseMasterFolderButton" Grid.Column="1"
+                            Style="{StaticResource IconButtonStyle}"
+                            Content="{StaticResource FolderIconGeometry}"
+                            ToolTip="Choose master storage folder..."
+                            AutomationProperties.Name="Choose master storage folder"
+                            Click="ChooseMasterFolder_Click" />
+                    <Button x:Name="MasterFolderMenuButton" Grid.Column="2"
+                            Style="{StaticResource IconButtonStyle}"
+                            Content="{StaticResource MenuIconGeometry}"
+                            ToolTip="Master storage options"
+                            AutomationProperties.Name="Master storage options"
+                            Click="FolderMenuButton_Click">
+                        <Button.ContextMenu>
+                            <ContextMenu x:Name="MasterFolderContextMenu">
+                                <MenuItem Header="Sort media by month"
+                                          Click="SortMasterMediaByMonth_Click" />
+                                <MenuItem Header="Delete all empty folders"
+                                          Click="DeleteMasterEmptyFolders_Click" />
+                                <MenuItem Header="Delete cache files in all subfolders"
+                                          Click="DeleteMasterCacheFiles_Click" />
+                                <MenuItem Header="Convert HEIC to JPG"
+                                          Click="ConvertMasterHeicToJpg_Click" />
+                                <MenuItem Header="Convert NEF to JPG"
+                                          Click="ConvertMasterNefToJpg_Click" />
+                                <MenuItem Header="Extract Motion Photos to MP4"
+                                          Click="ExtractMasterMotionPhotos_Click" />
+                            </ContextMenu>
+                        </Button.ContextMenu>
+                    </Button>
+                    <Border Grid.Column="3" Width="230" Margin="8,0,0,0" Padding="8,3"
                             Background="#F9FAFB" BorderBrush="#E2E6EF" BorderThickness="1"
                             CornerRadius="4" VerticalAlignment="Stretch">
                         <TextBlock x:Name="MasterImageCountTextBlock"
@@ -157,9 +204,7 @@
                                    ToolTip="Master media files: total discovered, read from cache, and processed this scan." />
                     </Border>
                 </Grid>
-                <Button x:Name="ChooseMasterFolderButton" Grid.Row="0" Grid.Column="2" Content="Choose folder..."
-                        Click="ChooseMasterFolder_Click" />
-                <Button x:Name="CompareButton" Grid.Row="0" Grid.Column="3"
+                <Button x:Name="CompareButton" Grid.Row="0" Grid.Column="2"
                         Content="Start comparison" Click="Compare_Click"
                         Tag="Primary"
                         ToolTip="Compare images by byte and perceptual similarity; videos match only when their file contents are identical. Review results and safely send selected current-folder copies to the Recycle Bin."
@@ -171,10 +216,41 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <TextBox x:Name="CurrentFolderTextBox" Grid.Column="0" IsReadOnly="True"
                              Background="#F9FAFB" />
-                    <Border Grid.Column="1" Width="230" Margin="8,0,0,0" Padding="8,3"
+                    <Button x:Name="ChooseCurrentFolderButton" Grid.Column="1"
+                            Style="{StaticResource IconButtonStyle}"
+                            Content="{StaticResource FolderIconGeometry}"
+                            ToolTip="Choose current files folder..."
+                            AutomationProperties.Name="Choose current files folder"
+                            Click="ChooseCurrentFolder_Click" />
+                    <Button x:Name="CurrentFolderMenuButton" Grid.Column="2"
+                            Style="{StaticResource IconButtonStyle}"
+                            Content="{StaticResource MenuIconGeometry}"
+                            ToolTip="Current files options"
+                            AutomationProperties.Name="Current files options"
+                            Click="FolderMenuButton_Click">
+                        <Button.ContextMenu>
+                            <ContextMenu x:Name="CurrentFolderContextMenu">
+                                <MenuItem Header="Sort media by month"
+                                          Click="SortCurrentMediaByMonth_Click" />
+                                <MenuItem Header="Delete all empty folders"
+                                          Click="DeleteCurrentEmptyFolders_Click" />
+                                <MenuItem Header="Delete cache files in all subfolders"
+                                          Click="DeleteCurrentCacheFiles_Click" />
+                                <MenuItem Header="Convert HEIC to JPG"
+                                          Click="ConvertCurrentHeicToJpg_Click" />
+                                <MenuItem Header="Convert NEF to JPG"
+                                          Click="ConvertCurrentNefToJpg_Click" />
+                                <MenuItem Header="Extract Motion Photos to MP4"
+                                          Click="ExtractCurrentMotionPhotos_Click" />
+                            </ContextMenu>
+                        </Button.ContextMenu>
+                    </Button>
+                    <Border Grid.Column="3" Width="230" Margin="8,0,0,0" Padding="8,3"
                             Background="#F9FAFB" BorderBrush="#E2E6EF" BorderThickness="1"
                             CornerRadius="4" VerticalAlignment="Stretch">
                         <TextBlock x:Name="CurrentImageCountTextBlock"
@@ -184,16 +260,14 @@
                                    ToolTip="Current media files: total discovered, read from cache, and processed this scan." />
                     </Border>
                 </Grid>
-                <Button x:Name="ChooseCurrentFolderButton" Grid.Row="2" Grid.Column="2" Content="Choose folder..."
-                        Click="ChooseCurrentFolder_Click" />
 
-                <Button x:Name="DeleteButton" Grid.Row="2" Grid.Column="3" Content="Send selected to Recycle Bin"
+                <Button x:Name="DeleteButton" Grid.Row="2" Grid.Column="2" Content="Send selected to Recycle Bin"
                         Click="DeleteSelected_Click" IsEnabled="False"
                         ToolTip="Send selected matching current-folder images or videos to the Recycle Bin"
                         Tag="Danger"
                         Background="#B42318" Foreground="White" BorderThickness="0" />
 
-                <Grid Grid.Row="6" Grid.Column="0" Grid.ColumnSpan="4">
+                <Grid Grid.Row="6" Grid.Column="0" Grid.ColumnSpan="3">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
@@ -236,7 +310,7 @@
                     </StackPanel>
                 </Grid>
 
-                <StackPanel Grid.Row="4" Grid.Column="0" Grid.ColumnSpan="4"
+                <StackPanel Grid.Row="4" Grid.Column="0" Grid.ColumnSpan="3"
                             Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="Compare file types:" VerticalAlignment="Center"
                                FontWeight="SemiBold" Foreground="#344054" Margin="0,0,12,0" />
@@ -346,13 +420,19 @@
                                                            Width="170" Margin="0,0,12,0"
                                                            Foreground="#667085" FontSize="11"
                                                            TextWrapping="Wrap" VerticalAlignment="Center" />
-                                                <Grid Height="130" Width="180" Background="#EEF2FA">
+                                                <Grid Height="130" Width="180" Background="#EEF2FA"
+                                                      Tag="{Binding MasterPath}" Cursor="Hand"
+                                                      ToolTip="Double-click to open this file"
+                                                      MouseLeftButtonDown="PreviewTile_MouseLeftButtonDown">
                                                     <Image Source="{Binding MasterThumbnail}"
-                                                           Stretch="Uniform" HorizontalAlignment="Left" />
-                                                    <TextBlock Text="{Binding MasterVideoLabel}"
-                                                               HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                               TextAlignment="Center" Foreground="#475467"
-                                                               FontWeight="SemiBold" />
+                                                           Stretch="Uniform" HorizontalAlignment="Center"
+                                                           VerticalAlignment="Center" />
+                                                    <Border HorizontalAlignment="Left" VerticalAlignment="Top"
+                                                            Margin="6" Padding="5,2" Background="#CC344054"
+                                                            CornerRadius="3">
+                                                        <TextBlock Text="{Binding MediaTypeLabel}" Foreground="White"
+                                                                   FontSize="9" FontWeight="SemiBold" />
+                                                    </Border>
                                                 </Grid>
                                             </DockPanel>
                                             <TextBlock Text="{Binding MasterPath}" Margin="0,7,0,0"
@@ -362,13 +442,19 @@
                                             <TextBlock Text="CURRENT FILE — COPY" FontSize="10" FontWeight="Bold"
                                                        Foreground="#3157D5" Margin="0,0,0,7" />
                                             <DockPanel LastChildFill="True">
-                                                <Grid Height="130" Width="180" Background="#EEF2FA">
+                                                <Grid Height="130" Width="180" Background="#EEF2FA"
+                                                      Tag="{Binding CurrentPath}" Cursor="Hand"
+                                                      ToolTip="Double-click to open this file"
+                                                      MouseLeftButtonDown="PreviewTile_MouseLeftButtonDown">
                                                     <Image Source="{Binding CurrentThumbnail}"
-                                                           Stretch="Uniform" HorizontalAlignment="Left" />
-                                                    <TextBlock Text="{Binding CurrentVideoLabel}"
-                                                               HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                               TextAlignment="Center" Foreground="#475467"
-                                                               FontWeight="SemiBold" />
+                                                           Stretch="Uniform" HorizontalAlignment="Center"
+                                                           VerticalAlignment="Center" />
+                                                    <Border HorizontalAlignment="Left" VerticalAlignment="Top"
+                                                            Margin="6" Padding="5,2" Background="#CC344054"
+                                                            CornerRadius="3">
+                                                        <TextBlock Text="{Binding MediaTypeLabel}" Foreground="White"
+                                                                   FontSize="9" FontWeight="SemiBold" />
+                                                    </Border>
                                                 </Grid>
                                                 <TextBlock DockPanel.Dock="Right" Text="{Binding CurrentDetails}"
                                                            Width="170" Margin="12,0,0,0"
